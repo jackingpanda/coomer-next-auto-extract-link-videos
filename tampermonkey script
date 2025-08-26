@@ -1,0 +1,101 @@
+# @title 🚀 Bulk Downloader (Pilih TXT lalu Download)
+import os
+import requests
+from tqdm import tqdm
+from urllib.parse import urlparse, parse_qs
+
+# === INPUT FILE PATH MANUAL ===
+manual_path = input("📂 Masukkan path file .txt (kosongkan untuk auto scan): ").strip()
+
+if manual_path and os.path.isfile(manual_path):
+    links_file = manual_path
+    print(f"✅ Menggunakan file manual: {links_file}")
+else:
+    txt_files = [f for f in os.listdir(os.getcwd()) if f.endswith(".txt")]
+    if not txt_files:
+        raise FileNotFoundError("⚠️ Tidak ada file .txt di folder ini.")
+    elif len(txt_files) == 1:
+        links_file = txt_files[0]
+        print(f"✅ Otomatis pakai file: {links_file}")
+    else:
+        print("📂 Ditemukan beberapa file .txt:")
+        for i, f in enumerate(txt_files, 1):
+            print(f"{i}. {f}")
+        choice = int(input("Pilih nomor file yang mau dipakai: "))
+        links_file = txt_files[choice-1]
+        print(f"✅ Menggunakan file: {links_file}")
+
+# === INPUT FOLDER OUTPUT ===
+folder_name = input("📂 Masukkan nama folder output: ").strip()
+if not folder_name:
+    folder_name = "downloads"  # default
+output_dir = os.path.join(os.getcwd(), folder_name)
+os.makedirs(output_dir, exist_ok=True)
+print(f"✅ File akan disimpan di: {output_dir}")
+
+def get_file_size(url):
+    """Cek ukuran file di server (Content-Length)."""
+    try:
+        r = requests.head(url, allow_redirects=True, timeout=10)
+        if "Content-Length" in r.headers:
+            return int(r.headers["Content-Length"])
+    except Exception as e:
+        print(f"⚠️ Gagal cek ukuran {url}: {e}")
+    return None
+
+def get_filename_from_url(url):
+    """Ambil nama file dari query string + tambahkan timestamp kalau ada."""
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    if "f" in qs:
+        base = qs["f"][0]
+        if "ts" in qs:
+            date_tag = qs["ts"][0]
+            return f"{date_tag}_{base}"
+        return base
+    else:
+        return os.path.basename(parsed.path)
+
+def download_file(url, filepath):
+    """Download file dengan progress bar."""
+    try:
+        response = requests.get(url, stream=True)
+        total = int(response.headers.get("Content-Length", 0))
+        
+        with open(filepath, "wb") as file, tqdm(
+            desc=os.path.basename(filepath),
+            total=total,
+            unit="B",
+            unit_scale=True,
+            unit_divisor=1024,
+        ) as bar:
+            for data in response.iter_content(chunk_size=1024):
+                size = file.write(data)
+                bar.update(size)
+        print(f"✅ Selesai: {filepath}")
+    except Exception as e:
+        print(f"❌ Gagal download {url}: {e}")
+
+# === MAIN ===
+with open(links_file, "r") as f:
+    links = [line.strip() for line in f if line.strip()]
+
+print(f"\n📑 File {links_file} berisi {len(links)} link untuk di-download.\n")
+
+for i, url in enumerate(links, 1):
+    filename = get_filename_from_url(url)
+    filepath = os.path.join(output_dir, filename)
+
+    server_size = get_file_size(url)
+    local_size = os.path.getsize(filepath) if os.path.exists(filepath) else 0
+
+    print(f"({i}/{len(links)}) 🎯 {filename}")
+
+    if not os.path.exists(filepath):
+        print(f"⬇️ Download baru: {filename}")
+        download_file(url, filepath)
+    elif server_size and server_size > local_size:
+        print(f"♻️ Replace file lebih besar: {filename}")
+        download_file(url, filepath)
+    else:
+        print(f"⏩ Skip (sudah ada dan ukuran sama/besar): {filename}")
