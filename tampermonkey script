@@ -1,101 +1,227 @@
-# @title 🚀 Bulk Downloader (Pilih TXT lalu Download)
-import os
-import requests
-from tqdm import tqdm
-from urllib.parse import urlparse, parse_qs
+// ==UserScript==
+// @name         Coomer Video Scraper + Hide JPG + Timestamp
+// @namespace    http://tampermonkey.net/
+// @version      2.9
+// @description  Auto collect video links (.mp4, .m4v, .mov, .avi, .mkv) on coomer.st, append timestamp, hide JPG toggle (multi-pass hide)
+// @match        https://coomer.st/*
+// @grant        GM_addStyle
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_setClipboard
+// ==/UserScript==
 
-# === INPUT FILE PATH MANUAL ===
-manual_path = input("📂 Masukkan path file .txt (kosongkan untuk auto scan): ").strip()
+(function() {
+    'use strict';
 
-if manual_path and os.path.isfile(manual_path):
-    links_file = manual_path
-    print(f"✅ Menggunakan file manual: {links_file}")
-else:
-    txt_files = [f for f in os.listdir(os.getcwd()) if f.endswith(".txt")]
-    if not txt_files:
-        raise FileNotFoundError("⚠️ Tidak ada file .txt di folder ini.")
-    elif len(txt_files) == 1:
-        links_file = txt_files[0]
-        print(f"✅ Otomatis pakai file: {links_file}")
-    else:
-        print("📂 Ditemukan beberapa file .txt:")
-        for i, f in enumerate(txt_files, 1):
-            print(f"{i}. {f}")
-        choice = int(input("Pilih nomor file yang mau dipakai: "))
-        links_file = txt_files[choice-1]
-        print(f"✅ Menggunakan file: {links_file}")
+    let collectedLinks = GM_getValue("coomer_links", []); 
+    let running = GM_getValue("coomer_running", false); 
+    let paused = GM_getValue("coomer_paused", false); 
+    let hideJpg = GM_getValue("coomer_hide_jpg", false); 
+    let timer = null;
 
-# === INPUT FOLDER OUTPUT ===
-folder_name = input("📂 Masukkan nama folder output: ").strip()
-if not folder_name:
-    folder_name = "downloads"  # default
-output_dir = os.path.join(os.getcwd(), folder_name)
-os.makedirs(output_dir, exist_ok=True)
-print(f"✅ File akan disimpan di: {output_dir}")
+    // --- UI Panel ---
+    const panel = document.createElement('div');
+    panel.id = "coomerScraperPanel";
+    panel.innerHTML = `
+        <div id="scraperStatus">🔴 Stopped</div>
+        <button id="startScraper">▶ Start</button>
+        <button id="pauseScraper">⏸ Pause</button>
+        <button id="stopScraper">⏹ Stop</button>
+        <button id="showLinks">📋 Show Links</button>
+        <button id="clearLinks">🗑 Clear</button>
+        <button id="toggleJpg">🖼 Hide JPG</button>
+    `;
+    document.body.appendChild(panel);
 
-def get_file_size(url):
-    """Cek ukuran file di server (Content-Length)."""
-    try:
-        r = requests.head(url, allow_redirects=True, timeout=10)
-        if "Content-Length" in r.headers:
-            return int(r.headers["Content-Length"])
-    except Exception as e:
-        print(f"⚠️ Gagal cek ukuran {url}: {e}")
-    return None
+    GM_addStyle(`
+      #coomerScraperPanel {
+        position: fixed;
+        top: 80px;
+        right: 20px;
+        background: #222;
+        color: #fff;
+        padding: 10px;
+        border-radius: 8px;
+        z-index: 99999;
+        font-size: 14px;
+        min-width: 140px;
+        text-align: center;
+      }
+      #coomerScraperPanel button {
+        margin: 3px;
+        padding: 5px 8px;
+        background: #444;
+        color: #fff;
+        border: none;
+        cursor: pointer;
+        border-radius: 4px;
+        width: 90%;
+      }
+      #coomerScraperPanel button:hover {
+        background: #666;
+      }
+      #scraperStatus {
+        margin-bottom: 6px;
+        font-weight: bold;
+      }
+    `);
 
-def get_filename_from_url(url):
-    """Ambil nama file dari query string + tambahkan timestamp kalau ada."""
-    parsed = urlparse(url)
-    qs = parse_qs(parsed.query)
-    if "f" in qs:
-        base = qs["f"][0]
-        if "ts" in qs:
-            date_tag = qs["ts"][0]
-            return f"{date_tag}_{base}"
-        return base
-    else:
-        return os.path.basename(parsed.path)
+    // --- Functions ---
+    function updateStatus() {
+        const statusEl = document.getElementById("scraperStatus");
+        if (!running) {
+            statusEl.textContent = "🔴 Stopped";
+            statusEl.style.color = "red";
+        } else if (paused) {
+            statusEl.textContent = "🟡 Paused";
+            statusEl.style.color = "yellow";
+        } else {
+            statusEl.textContent = "🟢 Running";
+            statusEl.style.color = "lime";
+        }
+    }
 
-def download_file(url, filepath):
-    """Download file dengan progress bar."""
-    try:
-        response = requests.get(url, stream=True)
-        total = int(response.headers.get("Content-Length", 0))
-        
-        with open(filepath, "wb") as file, tqdm(
-            desc=os.path.basename(filepath),
-            total=total,
-            unit="B",
-            unit_scale=True,
-            unit_divisor=1024,
-        ) as bar:
-            for data in response.iter_content(chunk_size=1024):
-                size = file.write(data)
-                bar.update(size)
-        print(f"✅ Selesai: {filepath}")
-    except Exception as e:
-        print(f"❌ Gagal download {url}: {e}")
+    function collectLinks() {
+        // ambil timestamp dari halaman
+        const timeEl = document.querySelector("time.timestamp");
+        let dateTag = "";
+        if (timeEl) {
+            dateTag = timeEl.getAttribute("datetime").split("T")[0]; // ambil YYYY-MM-DD
+        }
 
-# === MAIN ===
-with open(links_file, "r") as f:
-    links = [line.strip() for line in f if line.strip()]
+        // daftar ekstensi video yang mau diambil
+        const videoExts = [".mp4", ".m4v", ".mov", ".avi", ".mkv"];
 
-print(f"\n📑 File {links_file} berisi {len(links)} link untuk di-download.\n")
+        document.querySelectorAll("a.post__attachment-link").forEach(a => {
+            const href = a.href.toLowerCase();
+            if (videoExts.some(ext => href.includes(ext))) {
+                let finalLink = href;
+                if (dateTag) {
+                    // tambahkan dummy param ts untuk rename IDM
+                    if (!finalLink.includes("&ts=" + dateTag)) {
+                        finalLink = finalLink + "&ts=" + dateTag;
+                    }
+                }
+                if (!collectedLinks.includes(finalLink)) {
+                    collectedLinks.push(finalLink);
+                    GM_setValue("coomer_links", collectedLinks); 
+                    console.log("Found Video:", finalLink);
+                }
+            }
+        });
+    }
 
-for i, url in enumerate(links, 1):
-    filename = get_filename_from_url(url)
-    filepath = os.path.join(output_dir, filename)
+    function goNext() {
+        if (paused) {
+            console.log("Scraper paused, not moving to next page.");
+            return;
+        }
+        const nextBtn = document.querySelector("a.post__nav-link.next");
+        if (nextBtn) {
+            console.log("Going to next page:", nextBtn.href);
+            window.location.href = nextBtn.href; 
+        } else {
+            console.log("No more next button found, stopping.");
+            stopScraper();
+        }
+    }
 
-    server_size = get_file_size(url)
-    local_size = os.path.getsize(filepath) if os.path.exists(filepath) else 0
+    function startScraper() {
+        running = true;
+        paused = false;
+        GM_setValue("coomer_running", true);
+        GM_setValue("coomer_paused", false);
+        updateStatus();
+        console.log("Scraper starting in 1 second...");
 
-    print(f"({i}/{len(links)}) 🎯 {filename}")
+        if (timer) clearInterval(timer);
 
-    if not os.path.exists(filepath):
-        print(f"⬇️ Download baru: {filename}")
-        download_file(url, filepath)
-    elif server_size and server_size > local_size:
-        print(f"♻️ Replace file lebih besar: {filename}")
-        download_file(url, filepath)
-    else:
-        print(f"⏩ Skip (sudah ada dan ukuran sama/besar): {filename}")
+        setTimeout(() => {
+            console.log("Scraper started!");
+            collectLinks();
+            timer = setInterval(() => {
+                collectLinks();
+                goNext();
+            }, 1000);
+        }, 1000); 
+    }
+
+    function pauseScraper() {
+        if (!running) return;
+        paused = !paused;
+        GM_setValue("coomer_paused", paused);
+        updateStatus();
+        console.log(paused ? "Scraper paused." : "Scraper resumed.");
+    }
+
+    function stopScraper() {
+        running = false;
+        paused = false;
+        GM_setValue("coomer_running", false);
+        GM_setValue("coomer_paused", false);
+        if (timer) clearInterval(timer);
+        updateStatus();
+        console.log("Scraper stopped!");
+    }
+
+    function showLinks() {
+        const text = collectedLinks.join("\n");
+        if (text.length === 0) {
+            alert("No links collected yet.");
+            return;
+        }
+        GM_setClipboard(text);
+        alert("Collected Video Links copied to clipboard!\n\n" + text);
+        console.log("Collected links:", collectedLinks);
+    }
+
+    function clearLinks() {
+        collectedLinks = [];
+        GM_setValue("coomer_links", []);
+        console.log("Cleared all collected links.");
+        alert("Link list cleared!");
+    }
+
+    function applyJpgHide() {
+        const imgs = document.querySelectorAll("img");
+        imgs.forEach(img => {
+            img.style.display = hideJpg ? "none" : "";
+        });
+        document.getElementById("toggleJpg").textContent = hideJpg ? "🖼 Show JPG" : "🖼 Hide JPG";
+        console.log(hideJpg ? "All JPG hidden" : "All JPG shown");
+    }
+
+    function toggleJpg() {
+        hideJpg = !hideJpg;
+        GM_setValue("coomer_hide_jpg", hideJpg);
+        applyJpgHide();
+    }
+
+    // --- Event Listeners ---
+    document.getElementById("startScraper").addEventListener("click", startScraper);
+    document.getElementById("pauseScraper").addEventListener("click", pauseScraper);
+    document.getElementById("stopScraper").addEventListener("click", stopScraper);
+    document.getElementById("showLinks").addEventListener("click", showLinks);
+    document.getElementById("clearLinks").addEventListener("click", clearLinks);
+    document.getElementById("toggleJpg").addEventListener("click", toggleJpg);
+
+    // --- Auto Resume after reload ---
+    if (running) {
+        console.log("Auto resume scraper after reload...");
+        startScraper();
+    } else {
+        updateStatus();
+    }
+
+    // --- Auto apply JPG Hide if enabled (multi-pass: 0.1s, 0.3s, 0.5s) ---
+    if (hideJpg) {
+        [100, 300, 500].forEach(delay => {
+            setTimeout(() => {
+                applyJpgHide();
+            }, delay);
+        });
+    } else {
+        document.getElementById("toggleJpg").textContent = "🖼 Hide JPG";
+    }
+
+})();
