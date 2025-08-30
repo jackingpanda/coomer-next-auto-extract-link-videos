@@ -13,10 +13,10 @@
 (function() {
     'use strict';
 
-    let collectedLinks = GM_getValue("coomer_links", []); 
-    let running = GM_getValue("coomer_running", false); 
-    let paused = GM_getValue("coomer_paused", false); 
-    let hideJpg = GM_getValue("coomer_hide_jpg", false); 
+    let collectedLinks = GM_getValue("coomer_links", []);
+    let running = GM_getValue("coomer_running", false);
+    let paused = GM_getValue("coomer_paused", false);
+    let hideJpg = GM_getValue("coomer_hide_jpg", false);
     let timer = null;
 
     // --- UI Panel ---
@@ -104,7 +104,7 @@
                 }
                 if (!collectedLinks.includes(finalLink)) {
                     collectedLinks.push(finalLink);
-                    GM_setValue("coomer_links", collectedLinks); 
+                    GM_setValue("coomer_links", collectedLinks);
                     console.log("Found Video:", finalLink);
                 }
             }
@@ -119,10 +119,16 @@
         const nextBtn = document.querySelector("a.post__nav-link.next");
         if (nextBtn) {
             console.log("Going to next page:", nextBtn.href);
-            window.location.href = nextBtn.href; 
+            window.location.href = nextBtn.href;
         } else {
-            console.log("No more next button found, stopping.");
-            stopScraper();
+            console.log("No more next button found, reloading the page...");
+            // Simpan status dan link yang terkumpul sebelum reload
+            GM_setValue("coomer_links", collectedLinks);
+            GM_setValue("coomer_running", running);
+            GM_setValue("coomer_paused", paused);
+
+            // Reload halaman
+            window.location.reload();
         }
     }
 
@@ -143,7 +149,7 @@
                 collectLinks();
                 goNext();
             }, 1000);
-        }, 1000); 
+        }, 1000);
     }
 
     function pauseScraper() {
@@ -210,6 +216,7 @@
         console.log("Auto resume scraper after reload...");
         startScraper();
     } else {
+        collectedLinks = GM_getValue("coomer_links", []);  // Memuat link yang sudah terkumpul sebelumnya
         updateStatus();
     }
 
