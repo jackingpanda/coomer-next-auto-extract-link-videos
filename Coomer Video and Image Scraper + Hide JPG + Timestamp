@@ -1,0 +1,279 @@
+// ==UserScript==
+// @name         Coomer Video and Image Scraper + Hide JPG + Timestamp
+// @namespace    http://tampermonkey.net/
+// @version      4.0
+// @description  Auto collect video links (.mp4, .m4v, .mov, .avi, .mkv) and image links (.jpg, .png) on coomer.st, append timestamp, hide JPG toggle (multi-pass hide)
+// @match        https://coomer.st/*
+// @grant        GM_addStyle
+// @grant        GM_setValue
+// @grant        GM_getValue
+// @grant        GM_setClipboard
+// ==/UserScript==
+
+(function() {
+    'use strict';
+
+    let collectedLinks = GM_getValue("coomer_links", []);
+    let imageLinks = GM_getValue("coomer_image_links", []);  // Menambahkan untuk menyimpan link gambar
+    let running = GM_getValue("coomer_running", false);
+    let paused = GM_getValue("coomer_paused", false);
+    let hideJpg = GM_getValue("coomer_hide_jpg", false);
+    let timer = null;
+    let reloadCount = GM_getValue("reload_count", 0);  // Menyimpan jumlah reload
+
+    // --- UI Panel ---
+    const panel = document.createElement('div');
+    panel.id = "coomerScraperPanel";
+    panel.innerHTML = `
+        <div id="scraperStatus">🔴 Stopped</div>
+        <button id="startScraper">▶ Start</button>
+        <button id="pauseScraper">⏸ Pause</button>
+        <button id="stopScraper">⏹ Stop</button>
+        <button id="showLinks">📋 Show Video Links</button>
+        <button id="showImageLinks">📸 Show Image Links</button>
+        <button id="clearLinks">🗑 Clear</button>
+        <button id="toggleJpg">🖼 Hide JPG</button>
+    `;
+    document.body.appendChild(panel);
+
+    GM_addStyle(`
+      #coomerScraperPanel {
+        position: fixed;
+        top: 80px;
+        right: 20px;
+        background: #222;
+        color: #fff;
+        padding: 10px;
+        border-radius: 8px;
+        z-index: 99999;
+        font-size: 14px;
+        min-width: 140px;
+        text-align: center;
+      }
+      #coomerScraperPanel button {
+        margin: 3px;
+        padding: 5px 8px;
+        background: #444;
+        color: #fff;
+        border: none;
+        cursor: pointer;
+        border-radius: 4px;
+        width: 90%;
+      }
+      #coomerScraperPanel button:hover {
+        background: #666;
+      }
+      #scraperStatus {
+        margin-bottom: 6px;
+        font-weight: bold;
+      }
+    `);
+
+    // --- Functions ---
+    function updateStatus() {
+        const statusEl = document.getElementById("scraperStatus");
+        if (!running) {
+            statusEl.textContent = "🔴 Stopped";
+            statusEl.style.color = "red";
+        } else if (paused) {
+            statusEl.textContent = "🟡 Paused";
+            statusEl.style.color = "yellow";
+        } else {
+            statusEl.textContent = "🟢 Running";
+            statusEl.style.color = "lime";
+        }
+    }
+
+    function collectLinks() {
+        // ambil timestamp dari halaman
+        const timeEl = document.querySelector("time.timestamp");
+        let dateTag = "";
+        if (timeEl) {
+            dateTag = timeEl.getAttribute("datetime").split("T")[0]; // ambil YYYY-MM-DD
+        }
+
+        // daftar ekstensi video yang mau diambil
+        const videoExts = [".mp4", ".m4v", ".mov", ".avi", ".mkv"];
+
+        document.querySelectorAll("a.post__attachment-link").forEach(a => {
+            const href = a.href.toLowerCase();
+            if (videoExts.some(ext => href.includes(ext))) {
+                let finalLink = href;
+                if (dateTag) {
+                    // tambahkan dummy param ts untuk rename IDM
+                    if (!finalLink.includes("&ts=" + dateTag)) {
+                        finalLink = finalLink + "&ts=" + dateTag;
+                    }
+                }
+                if (!collectedLinks.includes(finalLink)) {
+                    collectedLinks.push(finalLink);
+                    GM_setValue("coomer_links", collectedLinks);
+                    console.log("Found Video:", finalLink);
+                }
+            }
+        });
+    }
+
+    function collectImageLinks() {
+        document.querySelectorAll("a.fileThumb.image-link").forEach(a => {
+            const href = a.href;
+            const isValidImage = href.includes(".jpg") || href.includes(".png");
+
+            // Pastikan bukan thumbnail
+            if (isValidImage && !href.includes("img.coomer.st/thumbnail/")) {
+                if (!imageLinks.includes(href)) {
+                    imageLinks.push(href);
+                    GM_setValue("coomer_image_links", imageLinks);
+                    console.log("Found Image:", href);
+                }
+            }
+        });
+    }
+
+    function goNext() {
+        if (paused) {
+            console.log("Scraper paused, not moving to next page.");
+            return;
+        }
+        const nextBtn = document.querySelector("a.post__nav-link.next");
+        if (nextBtn) {
+            console.log("Going to next page:", nextBtn.href);
+            window.location.href = nextBtn.href;
+        } else {
+            console.log("No more next button found, reloading the page...");
+            // Simpan status dan link yang terkumpul sebelum reload
+            GM_setValue("coomer_links", collectedLinks);
+            GM_setValue("coomer_image_links", imageLinks);
+            GM_setValue("coomer_running", running);
+            GM_setValue("coomer_paused", paused);
+
+            // Increment reload count and check
+            reloadCount++;
+            GM_setValue("reload_count", reloadCount);
+
+            if (reloadCount >= 3) {
+                stopScraper();
+            } else {
+                // Reload halaman
+                window.location.reload();
+            }
+        }
+    }
+
+    function startScraper() {
+        running = true;
+        paused = false;
+        GM_setValue("coomer_running", true);
+        GM_setValue("coomer_paused", false);
+        updateStatus();
+        console.log("Scraper starting in 1 second...");
+
+        if (timer) clearInterval(timer);
+
+        setTimeout(() => {
+            console.log("Scraper started!");
+            collectLinks();
+            collectImageLinks();
+            timer = setInterval(() => {
+                collectLinks();
+                collectImageLinks();
+                goNext();
+            }, 1000);
+        }, 1000);
+    }
+
+    function pauseScraper() {
+        if (!running) return;
+        paused = !paused;
+        GM_setValue("coomer_paused", paused);
+        updateStatus();
+        console.log(paused ? "Scraper paused." : "Scraper resumed.");
+    }
+
+    function stopScraper() {
+        running = false;
+        paused = false;
+        GM_setValue("coomer_running", false);
+        GM_setValue("coomer_paused", false);
+        if (timer) clearInterval(timer);
+        updateStatus();
+        console.log("Scraper stopped!");
+    }
+
+    function showLinks() {
+        const text = collectedLinks.join("\n");
+        if (text.length === 0) {
+            alert("No video links collected yet.");
+            return;
+        }
+        GM_setClipboard(text);
+        alert("Collected Video Links copied to clipboard!\n\n" + text);
+        console.log("Collected video links:", collectedLinks);
+    }
+
+    function showImageLinks() {
+        const text = imageLinks.join("\n");
+        if (text.length === 0) {
+            alert("No image links collected yet.");
+            return;
+        }
+        GM_setClipboard(text);
+        alert("Collected Image Links copied to clipboard!\n\n" + text);
+        console.log("Collected image links:", imageLinks);
+    }
+
+    function clearLinks() {
+        collectedLinks = [];
+        imageLinks = [];
+        GM_setValue("coomer_links", []);
+        GM_setValue("coomer_image_links", []);
+        console.log("Cleared all collected links.");
+        alert("Link list cleared!");
+    }
+
+    function applyJpgHide() {
+        const imgs = document.querySelectorAll("img");
+        imgs.forEach(img => {
+            img.style.display = hideJpg ? "none" : "";
+        });
+        document.getElementById("toggleJpg").textContent = hideJpg ? "🖼 Show JPG" : "🖼 Hide JPG";
+        console.log(hideJpg ? "All JPG hidden" : "All JPG shown");
+    }
+
+    function toggleJpg() {
+        hideJpg = !hideJpg;
+        GM_setValue("coomer_hide_jpg", hideJpg);
+        applyJpgHide();
+    }
+
+    // --- Event Listeners ---
+    document.getElementById("startScraper").addEventListener("click", startScraper);
+    document.getElementById("pauseScraper").addEventListener("click", pauseScraper);
+    document.getElementById("stopScraper").addEventListener("click", stopScraper);
+    document.getElementById("showLinks").addEventListener("click", showLinks);
+    document.getElementById("showImageLinks").addEventListener("click", showImageLinks);
+    document.getElementById("clearLinks").addEventListener("click", clearLinks);
+    document.getElementById("toggleJpg").addEventListener("click", toggleJpg);
+
+    // --- Auto Resume after reload ---
+    if (running) {
+        console.log("Auto resume scraper after reload...");
+        startScraper();
+    } else {
+        collectedLinks = GM_getValue("coomer_links", []);  // Memuat link yang sudah terkumpul sebelumnya
+        imageLinks = GM_getValue("coomer_image_links", []);  // Memuat link gambar yang sudah terkumpul sebelumnya
+        updateStatus();
+    }
+
+    // --- Auto apply JPG Hide if enabled (multi-pass: 0.1s, 0.3s, 0.5s) ---
+    if (hideJpg) {
+        [100, 300, 500].forEach(delay => {
+            setTimeout(() => {
+                applyJpgHide();
+            }, delay);
+        });
+    } else {
+        document.getElementById("toggleJpg").textContent = "🖼 Hide JPG";
+    }
+
+})();
